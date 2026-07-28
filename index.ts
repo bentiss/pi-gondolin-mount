@@ -71,6 +71,9 @@ let additionalMounts: MountEntry[] = [];
 // Custom Gondolin image directory in use (from config `image` or GONDOLIN_GUEST_DIR); undefined = default image
 let activeImagePath: string | undefined;
 
+// apk packages from the configs, installed at every VM start
+let additionalPackages: string[] = [];
+
 // Default mounts merged into every session, from ~/.pi/pi-gondolin-mount-config-default.yml.
 // Local pi-gondolin-mount-config.yml entries take precedence over defaults
 // with the same guest path.
@@ -79,6 +82,7 @@ const DEFAULT_MOUNTS_FILE = ".pi/pi-gondolin-mount-config-default.yml";
 interface ParsedMountsConfig {
 	mounts: MountEntry[];
 	image?: string;
+	packages: string[];
 	errors: string[];
 }
 
@@ -89,6 +93,7 @@ async function parseMountsFile(
 	const errors: string[] = [];
 	const mounts: MountEntry[] = [];
 	let image: string | undefined;
+	const packages: string[] = [];
 
 	// Resolve the guest workspace path before parsing mounts — the overlap
 	// checks below and the VM workspace mount depend on it.
@@ -107,11 +112,11 @@ async function parseMountsFile(
 			parsed = parseYaml(raw);
 		} catch {
 			errors.push(`${filePath}: invalid YAML`);
-			return { mounts, errors };
+			return { mounts, errors, packages };
 		}
 		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
 			errors.push(`${filePath}: config must be a YAML object`);
-			return { mounts, errors };
+			return { mounts, errors, packages };
 		}
 		const obj = parsed as Record<string, unknown>;
 		const rawImage = obj.image;
@@ -135,10 +140,25 @@ async function parseMountsFile(
 				guestWorkspace = toPosix(rawWorkspace.trim());
 			}
 		}
+		const rawPackages = obj.packages;
+		if (rawPackages !== undefined && rawPackages !== null) {
+			if (!Array.isArray(rawPackages)) {
+				errors.push(`${filePath}: "packages" must be a YAML array of apk package names`);
+			} else {
+				for (let i = 0; i < rawPackages.length; i++) {
+					const pkg = rawPackages[i];
+					if (typeof pkg !== "string" || pkg.trim() === "") {
+						errors.push(`${filePath}: packages[${i}]: must be a non-empty apk package name`);
+					} else {
+						packages.push(pkg.trim());
+					}
+				}
+			}
+		}
 		const rawMounts = obj.mounts;
 		if (rawMounts !== undefined && !Array.isArray(rawMounts)) {
 			errors.push(`${filePath}: "mounts" must be a YAML array`);
-			return { mounts, errors };
+			return { mounts, errors, packages };
 		}
 		const seenGuests = new Set<string>();
 		for (let i = 0; i < (rawMounts ?? []).length; i++) {
@@ -206,7 +226,7 @@ async function parseMountsFile(
 			errors.push(`${filePath}: ${(err as Error).message}`);
 		}
 	}
-	return { mounts, errors, ...(image !== undefined ? { image } : {}) };
+	return { mounts, errors, packages, ...(image !== undefined ? { image } : {}) };
 }
 
 // Search pi-gondolin-mount-config.yml upwards from the given directory, returning
@@ -230,7 +250,7 @@ async function findMountsConfig(startDir: string): Promise<string | undefined> {
 
 async function loadMountsConfig(
 	localCwd: string,
-): Promise<{ mounts: MountEntry[]; image: string | undefined; errors: string[] }> {
+): Promise<{ mounts: MountEntry[]; image: string | undefined; packages: string[]; errors: string[] }> {
 	const errors: string[] = [];
 	// Defaults first; local config overrides defaults on guest-path collisions.
 	const defaults = await parseMountsFile(path.join(os.homedir(), DEFAULT_MOUNTS_FILE), { allowOverlap: true });
@@ -254,7 +274,8 @@ async function loadMountsConfig(
 	const mounts = [...byGuestPath.values()];
 	// Sort by longest guest path first so nested mounts match correctly
 	mounts.sort((a, b) => b.guestPath.length - a.guestPath.length);
-	return { mounts, image: local.image ?? defaults.image, errors };
+	const packages = [...new Set([...defaults.packages, ...local.packages])];
+	return { mounts, image: local.image ?? defaults.image, packages, errors };
 }
 
 type TextToolResult<TDetails> = {
@@ -597,8 +618,10 @@ export default function (pi: ExtensionAPI) {
 
 		// Load additional mounts + optional custom image from ~/.pi/pi-gondolin-mount-config-default.yml
 		// and pi-gondolin-mount-config.yml (host read, masked from guest)
-		const { mounts: loadedMounts, image: configImage, errors: mountErrors } = await loadMountsConfig(localCwd);
+		const { mounts: loadedMounts, image: configImage, packages: loadedPackages, errors: mountErrors } =
+			await loadMountsConfig(localCwd);
 		additionalMounts = loadedMounts;
+		additionalPackages = loadedPackages;
 		for (const err of mountErrors) {
 			ctx?.ui.notify(`Gondolin mounts config: ${err}`, "warning");
 		}
@@ -635,6 +658,24 @@ export default function (pi: ExtensionAPI) {
 		});
 		const bashProbe = await created.exec(["/bin/sh", "-lc", "command -v bash || true"]);
 		shellPath = bashProbe.stdout.trim() || "/bin/sh";
+
+		// Install additional apk packages if configured. This runs at every VM
+		// start: the stock rootfs is only ~292 MiB, so larger package sets fail
+		// with out-of-space errors.
+		if (additionalPackages.length > 0) {
+			ctx?.ui.setStatus("gondolin", ctx.ui.theme.fg("accent", `Gondolin: installing packages...`));
+			const pkgList = additionalPackages.join(" ");
+			const apkResult = await created.exec(["/bin/sh", "-lc", `apk update && apk add --no-cache ${pkgList}`]);
+			if (apkResult.exitCode === 0) {
+				ctx?.ui.notify(`Gondolin: packages installed: ${pkgList}`, "info");
+			} else {
+				ctx?.ui.notify(
+					`Gondolin: package install failed (exit ${apkResult.exitCode}): ${apkResult.stderr || apkResult.stdout}`,
+					"error",
+				);
+			}
+		}
+
 		vm = created;
 		ctx?.ui.setStatus(
 			"gondolin",
@@ -777,6 +818,9 @@ export default function (pi: ExtensionAPI) {
 				.map((m) => `${m.guestPath} (mounted from ${m.hostPath}${m.mode === "ro" ? ", read-only" : ""})`)
 				.join(", ");
 			guestLine += `. Additional mounts: ${mountDescs}`;
+		}
+		if (additionalPackages.length > 0) {
+			guestLine += `. Pre-installed packages: ${additionalPackages.join(", ")}`;
 		}
 		const systemPrompt = event.systemPrompt.includes(localLine)
 			? event.systemPrompt.replace(localLine, guestLine)
