@@ -35,7 +35,9 @@ pi --model opus                     # pass pi options
 ```
 
 
-The current working directory is mounted at `/workspace` inside the VM. File changes under `/workspace` write through to the host; other guest filesystem changes are isolated to the VM and lost when the session ends.
+By default the current working directory is mounted at `/workspace` inside the VM. File changes under `/workspace` write through to the host; other guest filesystem changes are isolated to the VM and lost when the session ends.
+
+The guest path of the workspace is configurable — see [Workspace path](#workspace-path).
 
 ## Additional mounts
 
@@ -61,6 +63,21 @@ mounts:
 ```
 
 The file uses the same syntax as `pi-gondolin-mount-config.yml`. A local `pi-gondolin-mount-config.yml` (see [Additional mounts](#additional-mounts) for how it is located) can override a default mount by reusing its guest path; entries whose guest path overlaps the working directory are skipped (the workspace mount already covers them).
+
+## Workspace path
+
+By default the workspace is mounted at `/workspace` in the guest. To mount it elsewhere, set a `workspace` key in `pi-gondolin-mount-config.yml`, or the `GONDOLIN_GUEST_WORKSPACE` environment variable:
+
+```yaml
+# pi-gondolin-mount-config.yml
+workspace: /workspace
+```
+
+```sh
+GONDOLIN_GUEST_WORKSPACE=/workspace pi
+```
+
+Precedence: `GONDOLIN_GUEST_WORKSPACE` > `workspace` key in `pi-gondolin-mount-config.yml` > `/workspace`. The value must be an absolute guest path.
 
 ## Custom images
 
