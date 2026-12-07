@@ -26,6 +26,10 @@ mounts: []
 #
 # Optional: root filesystem size for the toolchain image (sparse; default 20G):
 # image_size: 20G
+
+# Optional: image selector or asset directory the toolchain image is built on
+# (default: Gondolin's stock image, or the GONDOLIN_BASE_IMAGE env var):
+# image_base: alpine-base:latest
 #
 
 # Optional: path to a custom Gondolin image asset directory produced by

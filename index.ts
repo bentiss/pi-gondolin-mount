@@ -91,6 +91,7 @@ interface ParsedMountsConfig {
 	image?: string;
 	packages: string[];
 	imageSize?: string;
+	imageBase?: string;
 	errors: string[];
 }
 
@@ -103,6 +104,7 @@ async function parseMountsFile(
 	let image: string | undefined;
 	const packages: string[] = [];
 	let imageSize: string | undefined;
+	let imageBase: string | undefined;
 
 	// Resolve the guest workspace path before parsing mounts — the overlap
 	// checks below and the VM workspace mount depend on it.
@@ -170,6 +172,17 @@ async function parseMountsFile(
 				errors.push(`${filePath}: "image_size" must be a non-empty size string (e.g. "20G")`);
 			} else {
 				imageSize = rawImageSize.trim();
+			}
+		}
+		const rawImageBase = obj.image_base;
+		if (rawImageBase !== undefined && rawImageBase !== null) {
+			if (typeof rawImageBase !== "string" || rawImageBase.trim() === "") {
+				errors.push(`${filePath}: "image_base" must be a non-empty image selector or asset directory path`);
+			} else {
+				const value = rawImageBase.trim();
+				// Absolute paths and image-store selectors pass through; relative
+				// paths resolve against the config file's directory.
+				imageBase = path.isAbsolute(value) || !value.includes("/") ? value : path.resolve(path.dirname(filePath), value);
 			}
 		}
 		const rawMounts = obj.mounts;
@@ -249,6 +262,7 @@ async function parseMountsFile(
 		packages,
 		...(image !== undefined ? { image } : {}),
 		...(imageSize !== undefined ? { imageSize } : {}),
+		...(imageBase !== undefined ? { imageBase } : {}),
 	};
 }
 
@@ -273,8 +287,11 @@ async function findMountsConfig(startDir: string): Promise<string | undefined> {
 
 // Merge the parsed default and local configs into the toolchain spec, or
 // undefined when neither config lists packages. Package lists are combined
-// (defaults first, deduplicated); image_size comes from the local config
-// when set, then the default config.
+// (defaults first, deduplicated); image_size and image_base come from the
+// local config when set, then the GONDOLIN_BASE_IMAGE env var, then the
+// Gondolin default image.
+const ENV_IMAGE_BASE = process.env.GONDOLIN_BASE_IMAGE?.trim() || undefined;
+
 function mergeToolchainSpec(
 	defaults: ParsedMountsConfig,
 	local: ParsedMountsConfig,
@@ -282,7 +299,7 @@ function mergeToolchainSpec(
 	if (defaults.packages.length === 0 && local.packages.length === 0) return undefined;
 	const packages = [...new Set([...defaults.packages, ...local.packages])];
 	return {
-		base: "",
+		base: local.imageBase ?? defaults.imageBase ?? ENV_IMAGE_BASE ?? "",
 		size: local.imageSize ?? defaults.imageSize ?? "20G",
 		packages,
 	};

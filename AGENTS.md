@@ -69,7 +69,7 @@ mounts:
 
 The guest path of the workspace is configurable via a `workspace` key in this file or the `GONDOLIN_GUEST_WORKSPACE` environment variable (default `/workspace`).
 
-`packages` (apk package list) and `image_size` in this file request a persistent toolchain image; see the "Toolchain packages" section of the README.
+`packages` (apk package list), `image_size` and `image_base` in this file request a persistent toolchain image; see the "Toolchain packages" section of the README.
 
 ### `image-prep.ts` — toolchain images
 
