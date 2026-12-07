@@ -25,6 +25,13 @@ import os from "node:os";
 import path from "node:path";
 import { parse as parseYaml } from "yaml";
 import { ReadonlyProvider, RealFSProvider, ShadowProvider, createShadowPathPredicate, VirtualProvider, VM } from "@earendil-works/gondolin";
+import {
+	buildToolchainImage,
+	resumeToolchainImage,
+	toolchainId,
+	toolchainImagePath,
+	type ToolchainSpec,
+} from "./image-prep.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	type BashOperations,
@@ -71,8 +78,8 @@ let additionalMounts: MountEntry[] = [];
 // Custom Gondolin image directory in use (from config `image` or GONDOLIN_GUEST_DIR); undefined = default image
 let activeImagePath: string | undefined;
 
-// apk packages from the configs, installed at every VM start
-let additionalPackages: string[] = [];
+// Toolchain image in use this session (from config `packages`); undefined = none
+let activeToolchain: { id: string; spec: ToolchainSpec } | undefined;
 
 // Default mounts merged into every session, from ~/.pi/pi-gondolin-mount-config-default.yml.
 // Local pi-gondolin-mount-config.yml entries take precedence over defaults
@@ -83,6 +90,7 @@ interface ParsedMountsConfig {
 	mounts: MountEntry[];
 	image?: string;
 	packages: string[];
+	imageSize?: string;
 	errors: string[];
 }
 
@@ -94,6 +102,7 @@ async function parseMountsFile(
 	const mounts: MountEntry[] = [];
 	let image: string | undefined;
 	const packages: string[] = [];
+	let imageSize: string | undefined;
 
 	// Resolve the guest workspace path before parsing mounts — the overlap
 	// checks below and the VM workspace mount depend on it.
@@ -112,11 +121,11 @@ async function parseMountsFile(
 			parsed = parseYaml(raw);
 		} catch {
 			errors.push(`${filePath}: invalid YAML`);
-			return { mounts, errors, packages };
+			return { mounts, errors, packages, ...(imageSize !== undefined ? { imageSize } : {}) };
 		}
 		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
 			errors.push(`${filePath}: config must be a YAML object`);
-			return { mounts, errors, packages };
+			return { mounts, errors, packages, ...(imageSize !== undefined ? { imageSize } : {}) };
 		}
 		const obj = parsed as Record<string, unknown>;
 		const rawImage = obj.image;
@@ -155,10 +164,18 @@ async function parseMountsFile(
 				}
 			}
 		}
+		const rawImageSize = obj.image_size;
+		if (rawImageSize !== undefined && rawImageSize !== null) {
+			if (typeof rawImageSize !== "string" || rawImageSize.trim() === "") {
+				errors.push(`${filePath}: "image_size" must be a non-empty size string (e.g. "20G")`);
+			} else {
+				imageSize = rawImageSize.trim();
+			}
+		}
 		const rawMounts = obj.mounts;
 		if (rawMounts !== undefined && !Array.isArray(rawMounts)) {
 			errors.push(`${filePath}: "mounts" must be a YAML array`);
-			return { mounts, errors, packages };
+			return { mounts, errors, packages, ...(imageSize !== undefined ? { imageSize } : {}) };
 		}
 		const seenGuests = new Set<string>();
 		for (let i = 0; i < (rawMounts ?? []).length; i++) {
@@ -226,7 +243,13 @@ async function parseMountsFile(
 			errors.push(`${filePath}: ${(err as Error).message}`);
 		}
 	}
-	return { mounts, errors, packages, ...(image !== undefined ? { image } : {}) };
+	return {
+		mounts,
+		errors,
+		packages,
+		...(image !== undefined ? { image } : {}),
+		...(imageSize !== undefined ? { imageSize } : {}),
+	};
 }
 
 // Search pi-gondolin-mount-config.yml upwards from the given directory, returning
@@ -248,9 +271,32 @@ async function findMountsConfig(startDir: string): Promise<string | undefined> {
 	}
 }
 
+// Merge the parsed default and local configs into the toolchain spec, or
+// undefined when neither config lists packages. Package lists are combined
+// (defaults first, deduplicated); image_size comes from the local config
+// when set, then the default config.
+function mergeToolchainSpec(
+	defaults: ParsedMountsConfig,
+	local: ParsedMountsConfig,
+): ToolchainSpec | undefined {
+	if (defaults.packages.length === 0 && local.packages.length === 0) return undefined;
+	const packages = [...new Set([...defaults.packages, ...local.packages])];
+	return {
+		base: "",
+		size: local.imageSize ?? defaults.imageSize ?? "20G",
+		packages,
+	};
+}
+
 async function loadMountsConfig(
 	localCwd: string,
-): Promise<{ mounts: MountEntry[]; image: string | undefined; packages: string[]; errors: string[] }> {
+): Promise<{
+	mounts: MountEntry[];
+	image: string | undefined;
+	toolchain: ToolchainSpec | undefined;
+	configPath: string;
+	errors: string[];
+}> {
 	const errors: string[] = [];
 	// Defaults first; local config overrides defaults on guest-path collisions.
 	const defaults = await parseMountsFile(path.join(os.homedir(), DEFAULT_MOUNTS_FILE), { allowOverlap: true });
@@ -274,8 +320,13 @@ async function loadMountsConfig(
 	const mounts = [...byGuestPath.values()];
 	// Sort by longest guest path first so nested mounts match correctly
 	mounts.sort((a, b) => b.guestPath.length - a.guestPath.length);
-	const packages = [...new Set([...defaults.packages, ...local.packages])];
-	return { mounts, image: local.image ?? defaults.image, packages, errors };
+	return {
+		mounts,
+		image: local.image ?? defaults.image,
+		toolchain: mergeToolchainSpec(defaults, local),
+		configPath: localConfigPath,
+		errors,
+	};
 }
 
 type TextToolResult<TDetails> = {
@@ -618,10 +669,9 @@ export default function (pi: ExtensionAPI) {
 
 		// Load additional mounts + optional custom image from ~/.pi/pi-gondolin-mount-config-default.yml
 		// and pi-gondolin-mount-config.yml (host read, masked from guest)
-		const { mounts: loadedMounts, image: configImage, packages: loadedPackages, errors: mountErrors } =
+		const { mounts: loadedMounts, image: configImage, toolchain, configPath, errors: mountErrors } =
 			await loadMountsConfig(localCwd);
 		additionalMounts = loadedMounts;
-		additionalPackages = loadedPackages;
 		for (const err of mountErrors) {
 			ctx?.ui.notify(`Gondolin mounts config: ${err}`, "warning");
 		}
@@ -640,6 +690,48 @@ export default function (pi: ExtensionAPI) {
 			}
 		}
 
+		// Toolchain image: config `packages` builds a persistent image once and
+		// resumes it on a fresh overlay every session. An explicit `image`
+		// (asset directory) wins; `packages` together with `image` warns and
+		// is ignored.
+		let toolchainImage: string | undefined;
+		if (toolchain) {
+			if (activeImagePath) {
+				ctx?.ui.notify(
+					`Gondolin config: "packages" is ignored because "image" is set (they are mutually exclusive).`,
+					"warning",
+				);
+			} else {
+				const id = toolchainId(toolchain);
+				const imagePath = toolchainImagePath(id);
+				let existed = true;
+				try {
+					await fs.access(imagePath);
+				} catch {
+					existed = false;
+				}
+				activeToolchain = { id, spec: toolchain };
+				if (!existed) {
+					ctx?.ui.notify(
+						`Gondolin: no cached image for this package set, building it now (one-time, a few minutes).`,
+						"info",
+					);
+					try {
+						await buildToolchainImage(toolchain, imagePath, (line) =>
+							ctx?.ui.setStatus("gondolin", ctx.ui.theme.fg("accent", `Gondolin: ${line}`)),
+						);
+					} catch (err) {
+						activeToolchain = undefined;
+						ctx?.ui.notify(
+							`Gondolin: toolchain image build failed, falling back to the stock image: ${err instanceof Error ? err.message : err}`,
+							"error",
+						);
+					}
+				}
+				if (activeToolchain) toolchainImage = imagePath;
+			}
+		}
+
 		// Build mounts object: workspace (masked) + additional directories
 		const mounts: Record<string, VirtualProvider> = {
 			[guestWorkspace]: new ShadowProvider(new RealFSProvider(localCwd), {
@@ -651,37 +743,29 @@ export default function (pi: ExtensionAPI) {
 			mounts[mount.guestPath] = mount.mode === "ro" ? new ReadonlyProvider(provider) : provider;
 		}
 
-		const created = await VM.create({
-			sessionLabel: `pi ${path.basename(localCwd)}`,
-			vfs: { mounts },
-			...(activeImagePath ? { sandbox: { imagePath: activeImagePath } } : {}),
-		});
+		const created = toolchainImage
+			? await resumeToolchainImage<VM>(toolchainImage, {
+					sessionLabel: `pi ${path.basename(localCwd)}`,
+					vfs: { mounts },
+				})
+			: await VM.create({
+					sessionLabel: `pi ${path.basename(localCwd)}`,
+					vfs: { mounts },
+					...(activeImagePath ? { sandbox: { imagePath: activeImagePath } } : {}),
+				});
 		const bashProbe = await created.exec(["/bin/sh", "-lc", "command -v bash || true"]);
 		shellPath = bashProbe.stdout.trim() || "/bin/sh";
-
-		// Install additional apk packages if configured. This runs at every VM
-		// start: the stock rootfs is only ~292 MiB, so larger package sets fail
-		// with out-of-space errors.
-		if (additionalPackages.length > 0) {
-			ctx?.ui.setStatus("gondolin", ctx.ui.theme.fg("accent", `Gondolin: installing packages...`));
-			const pkgList = additionalPackages.join(" ");
-			const apkResult = await created.exec(["/bin/sh", "-lc", `apk update && apk add --no-cache ${pkgList}`]);
-			if (apkResult.exitCode === 0) {
-				ctx?.ui.notify(`Gondolin: packages installed: ${pkgList}`, "info");
-			} else {
-				ctx?.ui.notify(
-					`Gondolin: package install failed (exit ${apkResult.exitCode}): ${apkResult.stderr || apkResult.stdout}`,
-					"error",
-				);
-			}
-		}
 
 		vm = created;
 		ctx?.ui.setStatus(
 			"gondolin",
 			ctx.ui.theme.fg("accent", `Gondolin: ${created.id.slice(0, 8)} (${guestWorkspace})`),
 		);
-		const imageNote = activeImagePath ? ` Image: ${activeImagePath}.` : "";
+		const imageNote = activeImagePath
+			? ` Image: ${activeImagePath}.`
+			: activeToolchain
+				? ` Toolchain image: ${activeToolchain.id} (${activeToolchain.spec.packages.length} packages).`
+				: "";
 		ctx?.ui.notify(`Gondolin VM ready. ${localCwd} is mounted at ${guestWorkspace}.${imageNote}`, "info");
 		return created;
 	}
@@ -723,6 +807,9 @@ export default function (pi: ExtensionAPI) {
 					`Host workspace: ${localCwd}`,
 					`Guest workspace: ${guestWorkspace}`,
 					`Image: ${activeImagePath ?? "default"}`,
+					...(activeToolchain
+						? [`Toolchain image: ${activeToolchain.id} (${activeToolchain.spec.packages.join(", ")})`]
+						: []),
 					`Shell: ${shellPath}`,
 				].join("\n"),
 				"info",
@@ -819,8 +906,8 @@ export default function (pi: ExtensionAPI) {
 				.join(", ");
 			guestLine += `. Additional mounts: ${mountDescs}`;
 		}
-		if (additionalPackages.length > 0) {
-			guestLine += `. Pre-installed packages: ${additionalPackages.join(", ")}`;
+		if (activeToolchain) {
+			guestLine += `. Pre-installed packages: ${activeToolchain.spec.packages.join(", ")}`;
 		}
 		const systemPrompt = event.systemPrompt.includes(localLine)
 			? event.systemPrompt.replace(localLine, guestLine)

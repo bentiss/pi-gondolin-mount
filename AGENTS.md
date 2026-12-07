@@ -32,7 +32,7 @@ A pi extension (declared via `"pi": { "extensions": ["./index.ts"] }` in `packag
 - `yaml` — parsing `pi-gondolin-mount-config.yml`
 
 **VM lifecycle:**
-- Created lazily on first `session_start` via `VM.create()`, binding CWD as a `RealFSProvider` mount at the guest workspace (default `/workspace`, configurable — see below)
+- Created lazily on first `session_start` via `VM.create()` (or `VmCheckpoint.resume()` when a toolchain image is active — see `image-prep.ts`), binding CWD as a `RealFSProvider` mount at the guest workspace (default `/workspace`, configurable — see below)
 - The CWD provider is wrapped in a `ShadowProvider` that masks `pi-gondolin-mount-config.yml` from the VM (ENOENT on reads, omitted from directory listings)
 - Reused across all tool calls (singleton via `ensureVm()`)
 - Destroyed on `session_shutdown`
@@ -68,6 +68,12 @@ mounts:
 ```
 
 The guest path of the workspace is configurable via a `workspace` key in this file or the `GONDOLIN_GUEST_WORKSPACE` environment variable (default `/workspace`).
+
+`packages` (apk package list) and `image_size` in this file request a persistent toolchain image; see the "Toolchain packages" section of the README.
+
+### `image-prep.ts` — toolchain images
+
+Builds and resumes persistent toolchain images (qcow2 checkpoints over the base image), named by a content hash of their spec.
 
 ### `sandbox-claude-template.md`
 

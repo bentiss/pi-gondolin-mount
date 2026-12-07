@@ -11,6 +11,23 @@
 
 mounts: []
 
+# Optional: apk packages to pre-install in a persistent toolchain image
+# (built once per package set, reused by every session; see README). Takes
+# precedence over nothing — ignored with a warning when `image` is set.
+#
+# Example:
+# packages:
+#   - git
+#   - gcc
+#   - meson
+#   - ninja
+#   - rust
+#   - cargo
+#
+# Optional: root filesystem size for the toolchain image (sparse; default 20G):
+# image_size: 20G
+#
+
 # Optional: path to a custom Gondolin image asset directory produced by
 # `gondolin build --output <dir>` (contains manifest.json, kernel, rootfs.ext4).
 # Relative paths resolve against this project directory. When unset, falls back

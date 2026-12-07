@@ -81,7 +81,7 @@ Precedence: `GONDOLIN_GUEST_WORKSPACE` > `workspace` key in `pi-gondolin-mount-c
 
 ## Custom images
 
-By default the sandbox boots Gondolin's stock guest image. To give the agent extra language runtimes or tools (Rust, Go, extra system packages, …), build a custom image with `gondolin build` and point the extension at it. See [`custom-images.md`](custom-images.md) for the full build reference.
+By default the sandbox boots Gondolin's stock guest image. To give the agent extra language runtimes or tools (Rust, Go, extra system packages, …), build a custom image with `gondolin build` and point the extension at it. See [`custom-images.md`](custom-images.md) for the full build reference. For a lighter alternative that reuses the stock base image and a simple package list, see [Toolchain packages](#toolchain-packages) below.
 
 **Build requirements** (host): `lz4`, `cpio`, `e2fsprogs`. On Debian/Ubuntu: `sudo apt install lz4 cpio e2fsprogs`.
 
@@ -115,6 +115,31 @@ GONDOLIN_GUEST_DIR=./rust-assets pi
 ```
 
 Run `/gondolin` in a session to confirm which image is active. If the path isn't a valid build output (no `manifest.json`), the extension warns and falls back to the default image.
+
+## Toolchain packages
+
+The lighter alternative to a custom image: list apk packages in the config and the extension builds a persistent image once, then boots every session from it on a fresh copy-on-write overlay — packages survive across sessions, per-session filesystem changes do not.
+
+```yaml
+# pi-gondolin-mount-config.yml
+packages:
+  - git
+  - gcc
+  - meson
+  - ninja
+  - rust
+  - cargo
+image_size: 20G   # optional, sparse rootfs size (default 20G)
+```
+
+How it works:
+
+- On the first start with a new package set, the extension boots a build VM, installs the packages, and checkpoints the result to `~/.cache/gondolin/prep/pi-image-<id>.qcow2` (`<id>` is a hash of the size and sorted package list, so identical configs share one image). This takes a few minutes and is announced in the status line.
+- Every later start (including in other projects with the same package set) resumes that image instantly on a fresh overlay.
+- Changing the package list builds the new image on the next start; reverting falls back to the previously built image.
+- `packages` is ignored with a warning when `image` is set (they are mutually exclusive).
+
+Packages from `~/.pi/pi-gondolin-mount-config-default.yml` are merged into every project's list.
 
 ## Sandboxed CLAUDE.md
 
