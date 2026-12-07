@@ -26,10 +26,11 @@ import path from "node:path";
 import { parse as parseYaml } from "yaml";
 import { ReadonlyProvider, RealFSProvider, ShadowProvider, createShadowPathPredicate, VirtualProvider, VM } from "@earendil-works/gondolin";
 import {
+	acquireToolchainImage,
 	buildToolchainImage,
+	pruneToolchainImages,
 	resumeToolchainImage,
 	toolchainId,
-	toolchainImagePath,
 	type ToolchainSpec,
 } from "./image-prep.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -123,11 +124,11 @@ async function parseMountsFile(
 			parsed = parseYaml(raw);
 		} catch {
 			errors.push(`${filePath}: invalid YAML`);
-			return { mounts, errors, packages, ...(imageSize !== undefined ? { imageSize } : {}) };
+			return { mounts, errors, packages };
 		}
 		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
 			errors.push(`${filePath}: config must be a YAML object`);
-			return { mounts, errors, packages, ...(imageSize !== undefined ? { imageSize } : {}) };
+			return { mounts, errors, packages };
 		}
 		const obj = parsed as Record<string, unknown>;
 		const rawImage = obj.image;
@@ -162,7 +163,7 @@ async function parseMountsFile(
 						errors.push(`${filePath}: packages[${i}]: must be a non-empty apk package name`);
 					} else {
 						packages.push(pkg.trim());
-					}
+				}
 				}
 			}
 		}
@@ -188,7 +189,7 @@ async function parseMountsFile(
 		const rawMounts = obj.mounts;
 		if (rawMounts !== undefined && !Array.isArray(rawMounts)) {
 			errors.push(`${filePath}: "mounts" must be a YAML array`);
-			return { mounts, errors, packages, ...(imageSize !== undefined ? { imageSize } : {}) };
+			return { mounts, errors, packages };
 		}
 		const seenGuests = new Set<string>();
 		for (let i = 0; i < (rawMounts ?? []).length; i++) {
@@ -344,6 +345,17 @@ async function loadMountsConfig(
 		configPath: localConfigPath,
 		errors,
 	};
+}
+
+// Whether the config file at `ref` still resolves to toolchain image `id`.
+// Used to garbage-collect images whose referencing configs changed or
+// disappeared. Recomputes the spec the same way loadMountsConfig does:
+// default config packages merged with the config at `ref`.
+async function refIsLive(id: string, ref: string): Promise<boolean> {
+	const defaults = await parseMountsFile(path.join(os.homedir(), DEFAULT_MOUNTS_FILE), { allowOverlap: true });
+	const local = await parseMountsFile(ref, { allowOverlap: false });
+	const spec = mergeToolchainSpec(defaults, local);
+	return spec !== undefined && toolchainId(spec) === id;
 }
 
 type TextToolResult<TDetails> = {
@@ -719,14 +731,7 @@ export default function (pi: ExtensionAPI) {
 					"warning",
 				);
 			} else {
-				const id = toolchainId(toolchain);
-				const imagePath = toolchainImagePath(id);
-				let existed = true;
-				try {
-					await fs.access(imagePath);
-				} catch {
-					existed = false;
-				}
+				const { id, imagePath, existed } = await acquireToolchainImage(toolchain, configPath);
 				activeToolchain = { id, spec: toolchain };
 				if (!existed) {
 					ctx?.ui.notify(
@@ -736,18 +741,23 @@ export default function (pi: ExtensionAPI) {
 					try {
 						await buildToolchainImage(toolchain, imagePath, (line) =>
 							ctx?.ui.setStatus("gondolin", ctx.ui.theme.fg("accent", `Gondolin: ${line}`)),
-						);
+					);
 					} catch (err) {
 						activeToolchain = undefined;
 						ctx?.ui.notify(
 							`Gondolin: toolchain image build failed, falling back to the stock image: ${err instanceof Error ? err.message : err}`,
 							"error",
-						);
+					);
 					}
 				}
 				if (activeToolchain) toolchainImage = imagePath;
 			}
 		}
+		// Drop images no config references anymore (cheap; runs after the
+		// current image is registered so it is never a candidate). Runs on
+		// every start, not just toolchain sessions, so orphaned images are
+		// collected regardless of which project starts next.
+		void pruneToolchainImages(refIsLive).catch(() => {});
 
 		// Build mounts object: workspace (masked) + additional directories
 		const mounts: Record<string, VirtualProvider> = {
@@ -764,15 +774,14 @@ export default function (pi: ExtensionAPI) {
 			? await resumeToolchainImage<VM>(toolchainImage, {
 					sessionLabel: `pi ${path.basename(localCwd)}`,
 					vfs: { mounts },
-				})
+			})
 			: await VM.create({
 					sessionLabel: `pi ${path.basename(localCwd)}`,
 					vfs: { mounts },
 					...(activeImagePath ? { sandbox: { imagePath: activeImagePath } } : {}),
-				});
+			});
 		const bashProbe = await created.exec(["/bin/sh", "-lc", "command -v bash || true"]);
 		shellPath = bashProbe.stdout.trim() || "/bin/sh";
-
 		vm = created;
 		ctx?.ui.setStatus(
 			"gondolin",
@@ -825,7 +834,9 @@ export default function (pi: ExtensionAPI) {
 					`Guest workspace: ${guestWorkspace}`,
 					`Image: ${activeImagePath ?? "default"}`,
 					...(activeToolchain
-						? [`Toolchain image: ${activeToolchain.id} (${activeToolchain.spec.packages.join(", ")})`]
+						? [
+								`Toolchain image: ${activeToolchain.id} (${activeToolchain.spec.packages.join(", ")})`,
+						]
 						: []),
 					`Shell: ${shellPath}`,
 				].join("\n"),

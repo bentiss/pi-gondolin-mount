@@ -73,7 +73,7 @@ The guest path of the workspace is configurable via a `workspace` key in this fi
 
 ### `image-prep.ts` — toolchain images
 
-Builds and resumes persistent toolchain images (qcow2 checkpoints over the base image), named by a content hash of their spec.
+Builds and resumes persistent toolchain images (qcow2 checkpoints over the base image), named by a content hash of their spec. `~/.cache/gondolin/prep/index.json` refcounts which config files use which image; images with no live refs are garbage-collected at session start.
 
 ### `sandbox-claude-template.md`
 

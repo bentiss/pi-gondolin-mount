@@ -141,6 +141,7 @@ How it works:
 - Every later start (including in other projects with the same package set) resumes that image instantly on a fresh overlay.
 - Changing the package list builds the new image on the next start; reverting falls back to the previously built image.
 - `packages` is ignored with a warning when `image` is set (they are mutually exclusive).
+- Images are garbage-collected at session start once no config file references them anymore (their config changed its package list, moved away, or was deleted).
 - `image_base` changes what the toolchain image is built on: an image-store selector (e.g. `alpine-base:latest`) or a `gondolin build` asset directory (relative paths resolve against the config file's directory). Precedence: `image_base` in the local config, then in the default config, then the `GONDOLIN_BASE_IMAGE` env var, then Gondolin's stock image. The base is part of the image hash, so different bases build different images.
 
 Packages from `~/.pi/pi-gondolin-mount-config-default.yml` are merged into every project's list.
