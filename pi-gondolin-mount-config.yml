@@ -30,6 +30,11 @@ mounts: []
 # Optional: image selector or asset directory the toolchain image is built on
 # (default: Gondolin's stock image, or the GONDOLIN_BASE_IMAGE env var):
 # image_base: alpine-base:latest
+
+# Optional: automatically mount the main repository's git directory when
+# running inside a linked git worktree or a repository with submodules, so
+# git commit etc. work in the VM (default: true):
+# worktree_git_mount: false
 #
 
 # Optional: path to a custom Gondolin image asset directory produced by

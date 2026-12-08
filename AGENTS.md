@@ -71,6 +71,8 @@ The guest path of the workspace is configurable via a `workspace` key in this fi
 
 `packages` (apk package list), `image_size` and `image_base` in this file request a persistent toolchain image; see the "Toolchain packages" section of the README.
 
+`worktree_git_mount` (boolean, default true) disables the automatic main-repository git dir mount for linked worktrees/submodules (see README).
+
 ### `image-prep.ts` — toolchain images
 
 Builds and resumes persistent toolchain images (qcow2 checkpoints over the base image), named by a content hash of their spec. `~/.cache/gondolin/prep/index.json` refcounts which config files use which image; images with no live refs are garbage-collected at session start.

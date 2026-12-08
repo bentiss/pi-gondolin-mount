@@ -87,6 +87,14 @@ GONDOLIN_GUEST_WORKSPACE=/workspace pi
 
 Precedence: `GONDOLIN_GUEST_WORKSPACE` > `workspace` key in `pi-gondolin-mount-config.yml` > `/workspace`. The value must be an absolute guest path.
 
+## Git worktrees and submodules
+
+When pi runs inside a linked git worktree (or a repository with submodules), the workspace's `.git` is a file pointing at the main repository's git directory — which lives outside the workspace and would be invisible in the VM, breaking `git commit` and friends. The extension detects this and automatically mounts the main repository's git directory into the guest at its host-identical path (read-write: commits write objects and refs there), so git commands work unchanged.
+
+The mount shows up in the agent's system prompt like any additional mount. Set `worktree_git_mount: false` in the config to disable it, e.g. when you prefer to configure an explicit, narrower mount yourself.
+
+Note: this gives the VM read-write access to the whole main repository git directory (all branches' objects and refs), not just the worktree's — inherent to committing from a worktree.
+
 ## Custom images
 
 By default the sandbox boots Gondolin's stock guest image. To give the agent extra language runtimes or tools (Rust, Go, extra system packages, …), build a custom image with `gondolin build` and point the extension at it. See [`custom-images.md`](custom-images.md) for the full build reference. For a lighter alternative that reuses the stock base image and a simple package list, see [Toolchain packages](#toolchain-packages) below.
