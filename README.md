@@ -52,6 +52,14 @@ mounts:
 
 **Note: `pi-gondolin-mount-config.yml` is automatically masked from the VM**. This stops the sandboxed LLM from editing its own permissions
 
+Instead of relying on the directory search, the `GONDOLIN_MOUNT_CONFIG` environment variable selects the local config file directly (relative paths resolve against the working directory). It wins over any `pi-gondolin-mount-config.yml` found in the directory search, so a wrapper script can pick a config with a single variable:
+
+```sh
+GONDOLIN_MOUNT_CONFIG=~/configs/xserver-toolchain.yml pi
+```
+
+A config selected this way is masked from the VM by basename as well.
+
 ## Default mounts
 
 Mounts listed in `~/.pi/pi-gondolin-mount-config-default.yml` are merged into **every** session, regardless of the directory pi was started from. This is useful for directories the agent should always be able to read, e.g. pi skills:

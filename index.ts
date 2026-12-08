@@ -65,7 +65,15 @@ const DEFAULT_GREP_LIMIT = 100;
 const MOUNTS_CONFIG_FILENAME = "pi-gondolin-mount-config.yml";
 
 // Files masked from the VM filesystem (read from host before VM creation)
-const MASKED_GUEST_FILES = [`/${MOUNTS_CONFIG_FILENAME}`];
+const MASKED_GUEST_FILES = [
+	`/${MOUNTS_CONFIG_FILENAME}`,
+	// A config selected via GONDOLIN_MOUNT_CONFIG may have any name; mask it
+	// by basename too so its contents (paths, package lists) stay hidden from
+	// the guest when it lives inside the workspace.
+	...(process.env.GONDOLIN_MOUNT_CONFIG?.trim()
+		? [`/${path.basename(process.env.GONDOLIN_MOUNT_CONFIG.trim())}`]
+		: []),
+];
 
 // Additional mounts configured via pi-gondolin-mount-config.yml (read from host before VM creation, masked from guest)
 interface MountEntry {
@@ -320,13 +328,20 @@ async function loadMountsConfig(
 	const defaults = await parseMountsFile(path.join(os.homedir(), DEFAULT_MOUNTS_FILE), { allowOverlap: true });
 	errors.push(...defaults.errors);
 	let localConfigPath: string;
-	try {
-		localConfigPath = (await findMountsConfig(localCwd)) ?? path.join(localCwd, MOUNTS_CONFIG_FILENAME);
-	} catch (err) {
-		// e.g. a config file exists but is not readable — surface it instead of
-		// silently using a config from further up the tree.
-		errors.push(`${localCwd}: error searching for ${MOUNTS_CONFIG_FILENAME}: ${(err as Error).message}`);
-		localConfigPath = path.join(localCwd, MOUNTS_CONFIG_FILENAME);
+	// An explicit config file from the environment wins over the directory
+	// search, so wrappers like pig can select a config with a single variable.
+	const envConfig = process.env.GONDOLIN_MOUNT_CONFIG?.trim();
+	if (envConfig) {
+		localConfigPath = path.resolve(localCwd, envConfig);
+	} else {
+		try {
+			localConfigPath = (await findMountsConfig(localCwd)) ?? path.join(localCwd, MOUNTS_CONFIG_FILENAME);
+		} catch (err) {
+			// e.g. a config file exists but is not readable — surface it instead of
+			// silently using a config from further up the tree.
+			errors.push(`${localCwd}: error searching for ${MOUNTS_CONFIG_FILENAME}: ${(err as Error).message}`);
+			localConfigPath = path.join(localCwd, MOUNTS_CONFIG_FILENAME);
+		}
 	}
 	const local = await parseMountsFile(localConfigPath, {
 		allowOverlap: false,
