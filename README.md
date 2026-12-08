@@ -87,6 +87,18 @@ GONDOLIN_GUEST_WORKSPACE=/workspace pi
 
 Precedence: `GONDOLIN_GUEST_WORKSPACE` > `workspace` key in `pi-gondolin-mount-config.yml` > `/workspace`. The value must be an absolute guest path.
 
+## VM resources
+
+The VM defaults to 1G memory and 2 cpus, which is tight for large repositories (git status/log on a kernel-sized tree) and for toolchain builds. Two config keys change that:
+
+```yaml
+# pi-gondolin-mount-config.yml
+memory: 4G   # qemu size syntax
+cpus: 4      # positive integer
+```
+
+They apply to the session VM, to toolchain image builds, and to resumed toolchain images; the local config wins over the default config, and unset keys keep Gondolin's defaults.
+
 ## Git worktrees and submodules
 
 When pi runs inside a linked git worktree (or a repository with submodules), the workspace's `.git` is a file pointing at the main repository's git directory — which lives outside the workspace and would be invisible in the VM, breaking `git commit` and friends. The extension detects this and automatically mounts the main repository's git directory into the guest at its host-identical path (read-write: commits write objects and refs there), so git commands work unchanged.

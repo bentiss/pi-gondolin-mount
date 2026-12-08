@@ -73,6 +73,8 @@ The guest path of the workspace is configurable via a `workspace` key in this fi
 
 `worktree_git_mount` (boolean, default true) disables the automatic main-repository git dir mount for linked worktrees/submodules (see README).
 
+`memory` (qemu size syntax) and `cpus` (positive integer) configure the VM resources (default 1G/2).
+
 ### `image-prep.ts` — toolchain images
 
 Builds and resumes persistent toolchain images (qcow2 checkpoints over the base image), named by a content hash of their spec. `~/.cache/gondolin/prep/index.json` refcounts which config files use which image; images with no live refs are garbage-collected at session start.

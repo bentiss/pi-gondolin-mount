@@ -35,6 +35,10 @@ mounts: []
 # running inside a linked git worktree or a repository with submodules, so
 # git commit etc. work in the VM (default: true):
 # worktree_git_mount: false
+
+# Optional: VM resources (default: 1G memory, 2 cpus):
+# memory: 4G
+# cpus: 4
 #
 
 # Optional: path to a custom Gondolin image asset directory produced by

@@ -29,6 +29,7 @@ import {
 	acquireToolchainImage,
 	buildToolchainImage,
 	pruneToolchainImages,
+	type ToolchainBuildOptions,
 	resumeToolchainImage,
 	toolchainId,
 	type ToolchainSpec,
@@ -102,6 +103,8 @@ interface ParsedMountsConfig {
 	imageSize?: string;
 	imageBase?: string;
 	worktreeGitMount?: boolean;
+	vmMemory?: string;
+	vmCpus?: number;
 	errors: string[];
 }
 
@@ -116,6 +119,8 @@ async function parseMountsFile(
 	let imageSize: string | undefined;
 	let imageBase: string | undefined;
 	let worktreeGitMount: boolean | undefined;
+	let vmMemory: string | undefined;
+	let vmCpus: number | undefined;
 
 	// Resolve the guest workspace path before parsing mounts — the overlap
 	// checks below and the VM workspace mount depend on it.
@@ -194,6 +199,22 @@ async function parseMountsFile(
 				// Absolute paths and image-store selectors pass through; relative
 				// paths resolve against the config file's directory.
 				imageBase = path.isAbsolute(value) || !value.includes("/") ? value : path.resolve(path.dirname(filePath), value);
+			}
+		}
+		const rawMemory = obj.memory;
+		if (rawMemory !== undefined && rawMemory !== null) {
+			if (typeof rawMemory !== "string" || rawMemory.trim() === "") {
+				errors.push(`${filePath}: "memory" must be a non-empty size string in qemu syntax (e.g. "4G")`);
+			} else {
+				vmMemory = rawMemory.trim();
+			}
+		}
+		const rawCpus = obj.cpus;
+		if (rawCpus !== undefined && rawCpus !== null) {
+			if (typeof rawCpus !== "number" || !Number.isInteger(rawCpus) || rawCpus < 1) {
+				errors.push(`${filePath}: "cpus" must be a positive integer`);
+			} else {
+				vmCpus = rawCpus;
 			}
 		}
 		const rawWorktreeGitMount = obj.worktree_git_mount;
@@ -283,6 +304,8 @@ async function parseMountsFile(
 		...(imageSize !== undefined ? { imageSize } : {}),
 		...(imageBase !== undefined ? { imageBase } : {}),
 		...(worktreeGitMount !== undefined ? { worktreeGitMount } : {}),
+		...(vmMemory !== undefined ? { vmMemory } : {}),
+		...(vmCpus !== undefined ? { vmCpus } : {}),
 	};
 }
 
@@ -367,6 +390,7 @@ async function loadMountsConfig(
 	toolchain: ToolchainSpec | undefined;
 	configPath: string;
 	worktreeGitMount: boolean;
+	vmResources: ToolchainBuildOptions;
 	errors: string[];
 }> {
 	const errors: string[] = [];
@@ -405,6 +429,10 @@ async function loadMountsConfig(
 		toolchain: mergeToolchainSpec(defaults, local),
 		configPath: localConfigPath,
 		worktreeGitMount: local.worktreeGitMount ?? defaults.worktreeGitMount ?? true,
+		vmResources: {
+			...(local.vmMemory ?? defaults.vmMemory ? { memory: local.vmMemory ?? defaults.vmMemory } : {}),
+			...(local.vmCpus ?? defaults.vmCpus ? { cpus: local.vmCpus ?? defaults.vmCpus } : {}),
+		},
 		errors,
 	};
 }
@@ -766,6 +794,7 @@ export default function (pi: ExtensionAPI) {
 			toolchain,
 			configPath,
 			worktreeGitMount,
+			vmResources,
 			errors: mountErrors,
 		} = await loadMountsConfig(localCwd);
 		additionalMounts = loadedMounts;
@@ -832,8 +861,11 @@ export default function (pi: ExtensionAPI) {
 						"info",
 					);
 					try {
-						await buildToolchainImage(toolchain, imagePath, (line) =>
-							ctx?.ui.setStatus("gondolin", ctx.ui.theme.fg("accent", `Gondolin: ${line}`)),
+						await buildToolchainImage(
+						toolchain,
+						imagePath,
+						(line) => ctx?.ui.setStatus("gondolin", ctx.ui.theme.fg("accent", `Gondolin: ${line}`)),
+						vmResources,
 					);
 					} catch (err) {
 						activeToolchain = undefined;
@@ -863,16 +895,23 @@ export default function (pi: ExtensionAPI) {
 			mounts[mount.guestPath] = mount.mode === "ro" ? new ReadonlyProvider(provider) : provider;
 		}
 
+		// VM resources from the config (memory/cpus); Gondolin defaults to
+		// 1G/2, which is tight for large repositories and toolchain builds.
+		const sandbox = {
+			...(activeImagePath ? { imagePath: activeImagePath } : {}),
+			...vmResources,
+		};
 		const created = toolchainImage
 			? await resumeToolchainImage<VM>(toolchainImage, {
 					sessionLabel: `pi ${path.basename(localCwd)}`,
 					vfs: { mounts },
-			})
+					...(Object.keys(sandbox).length > 0 ? { sandbox } : {}),
+				})
 			: await VM.create({
 					sessionLabel: `pi ${path.basename(localCwd)}`,
 					vfs: { mounts },
-					...(activeImagePath ? { sandbox: { imagePath: activeImagePath } } : {}),
-			});
+					...(Object.keys(sandbox).length > 0 ? { sandbox } : {}),
+				});
 		const bashProbe = await created.exec(["/bin/sh", "-lc", "command -v bash || true"]);
 		shellPath = bashProbe.stdout.trim() || "/bin/sh";
 		vm = created;

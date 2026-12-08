@@ -159,14 +159,29 @@ export async function pruneToolchainImages(
  * packages, checkpoint. `log` receives progress lines (milestones and apk
  * output). Throws on failure; the VM is closed either way.
  */
+/** VM resources for the build; defaults are Gondolin's (1G memory, 2 cpus). */
+export interface ToolchainBuildOptions {
+	memory?: string;
+	cpus?: number;
+}
+
 export async function buildToolchainImage(
 	spec: ToolchainSpec,
 	imagePath: string,
 	log: (line: string) => void,
+	options?: ToolchainBuildOptions,
 ): Promise<void> {
 	log(`building image: ${spec.packages.length} packages, rootfs ${spec.size} (once per package set)`);
 	const vm = await VM.create({
-		...(spec.base ? { sandbox: { imagePath: spec.base } } : {}),
+		...(spec.base || options?.memory || options?.cpus
+			? {
+					sandbox: {
+						...(spec.base ? { imagePath: spec.base } : {}),
+						...(options?.memory ? { memory: options.memory } : {}),
+						...(options?.cpus ? { cpus: options.cpus } : {}),
+					},
+				}
+			: {}),
 		rootfs: { mode: "cow", size: spec.size },
 	});
 	try {
